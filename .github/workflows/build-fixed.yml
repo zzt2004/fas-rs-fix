@@ -1,0 +1,73 @@
+
+name: Build fixed FAS
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NDK_VERSION: 27.0.12077973
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Extract fixed source
+        run: |
+          unzip -t fas-rs-v4.9.2-source-fixed-final-v2.zip
+          mkdir -p /tmp/fas-fixed
+          unzip -q fas-rs-v4.9.2-source-fixed-final-v2.zip -d /tmp/fas-fixed
+          test -d /tmp/fas-fixed/fas-rs-4.9.2
+          rsync -a --exclude='.git' --exclude='.github/workflows/build-fixed.yml' /tmp/fas-fixed/fas-rs-4.9.2/ ./
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: ndk;27.0.12077973
+
+      - name: Configure NDK
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Setup Rust
+        run: |
+          rustup default nightly
+          rustup target add aarch64-linux-android
+          rustup component add rust-src
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Install bpf-linker
+        run: |
+          curl -fsSL --retry 3 -o bpf-linker.tar.zst https://github.com/aya-rs/bpf-linker/releases/download/v0.13.0/bpf-linker-x86_64-unknown-linux-musl.tar.zst
+          echo '0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410  bpf-linker.tar.zst' | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar --zstd -xf bpf-linker.tar.zst -C "$HOME/.local/bin"
+          "$HOME/.local/bin/bpf-linker" --version
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y gcc-multilib
+
+      - name: Build release
+        run: cargo xtask build --release
+
+      - name: Prepare artifact
+        run: |
+          unzip -q "output/fas-rs(release).zip" -d output/artifact
+          for file in fas-rs module.prop webroot/index.html; do test -s "output/artifact/$file"; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fas-rs-fixed-release
+          compression-level: 9
+          path: output/artifact
